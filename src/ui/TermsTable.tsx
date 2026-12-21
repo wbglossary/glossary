@@ -61,7 +61,7 @@ export function TermsTable({ me, items, langs, cols = DEFAULT_COLS, openId, onOp
               onChange={(e) => onSelect(e.target.checked ? [...sel, r.id] : sel.filter((x) => x !== r.id))} /></td> : null}
             <td className="tb s1"><Highlight text={r.tb} q={q ?? ''} /></td>
             <td className="s2">
-              <b><Highlight text={r.ru} q={q ?? ''} /></b><CopyButton text={r.ru} />
+              <b><Highlight text={r.ru} q={q ?? ''} /></b>{r.ru_checked ? <span className="ru-tick" title="Русский проверен" aria-label="Русский проверен">✓</span> : null}<CopyButton text={r.ru} />
               {r.obsolete_request ? <span className="badge st-draft" title={r.obsolete_request.reason} style={{ marginLeft: 6 }}>Предложено: устарел</span> : null}
               {r.forbidden_hit?.length ? (
                 <div className="small" style={{ color: 'var(--red)' }}>

@@ -2,6 +2,11 @@
 -- атомарные замены, журнал, анонимность и защита от одновременных правок — здесь.
 -- Браузер вызывает только функции из раздела «API». Применяется после schema.sql, можно повторно.
 
+-- Новые поля (можно применять повторно): валидатор русского и отметка «Русский проверен»
+alter table profiles add column if not exists ru_validator boolean not null default false;
+alter table terms add column if not exists ru_checked_at timestamptz;
+alter table terms add column if not exists ru_checked_by int;
+
 -- =====================================================================
 -- Служебное
 -- =====================================================================
@@ -102,7 +107,15 @@ create or replace function can_mark_unused(u profiles, p_lang text) returns bool
   select is_validator_of(u, p_lang) or (u.role in ('manager','owner') and not lang_has_validator(p_lang))
 $$;
 create or replace function can_edit_ru(u profiles) returns boolean language sql stable as $$
-  select u.role in ('owner','manager') or is_en_validator(u)
+  select u.role in ('owner','manager') or is_en_validator(u) or coalesce(u.ru_validator, false)
+$$;
+-- Валидатор русского: смотрит русскую часть, ставит «Русский проверен». Может совмещаться с любой ролью.
+create or replace function is_ru_validator(u profiles) returns boolean language sql stable as $$
+  select coalesce(u.ru_validator, false) and u.active
+$$;
+-- Менять сам русский термин (ё, заглавные буквы): кто правит русскую часть + валидаторы любых языков
+create or replace function can_rename_ru(u profiles) returns boolean language sql stable as $$
+  select can_edit_ru(u) or (u.role in ('translator','validator') and exists (select 1 from profile_langs pl where pl.profile_id = u.id and pl.role = 'validator'))
 $$;
 create or replace function can_export(u profiles) returns boolean language sql immutable as $$ select u.role in ('manager','owner') $$;
 create or replace function propose_langs(u profiles) returns text[] language sql stable as $$
@@ -307,7 +320,7 @@ begin
   return jsonb_build_object('id', u.id, 'email', u.email, 'name', u.name, 'role', u.role, 'lang', u.lang, 'avatar', u.avatar,
     'langs', coalesce((select jsonb_agg(jsonb_build_object('code', pl.lang, 'role', pl.role) order by (pl.role = 'validator') desc, case when pl.lang = 'EN' then 0 else 1 end, l.sort)
               from profile_langs pl join languages l on l.code = pl.lang where pl.profile_id = u.id and u.role in ('translator','validator')), '[]'),
-    'contractor_no', u.contractor_no, 'prefs', u.prefs, 'is_en_validator', is_en_validator(u),
+    'contractor_no', u.contractor_no, 'prefs', u.prefs, 'is_en_validator', is_en_validator(u), 'ru_validator', is_ru_validator(u),
     'languages', (select coalesce(jsonb_agg(jsonb_build_object('code', l.code, 'name', l.name, 'smartcat', l.smartcat_code, 'kind', l.kind,
                     'active', l.active, 'has_validator', lang_has_validator(l.code)) order by case when l.code = 'EN' then 0 else 1 end, l.sort, l.code), '[]') from languages l),
     'projects', (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'closed', p.closed) order by p.name), '[]') from projects p));
@@ -516,7 +529,7 @@ begin
       case when p_sort = '-ru' then lower(ru) end desc, lower(ru), tb
     limit v_size offset (greatest(p_page, 1) - 1) * v_size)
   select (select count(*) from base), coalesce(jsonb_agg(jsonb_build_object(
-      'id', pg.id, 'tb', pg.tb, 'ru', pg.ru, 'version', pg.version,
+      'id', pg.id, 'tb', pg.tb, 'ru', pg.ru, 'version', pg.version, 'ru_checked', pg.ru_checked_at is not null,
       'definition', pg.definition, 'examples', pg.examples, 'comment', pg.comment,
       'projects', coalesce((select jsonb_agg(pr.name order by pr.name) from term_projects tp join projects pr on pr.id = tp.project_id where tp.term_id = pg.id), '[]'),
       'cells', lang_cells(pg.id),
@@ -555,10 +568,13 @@ begin
   return jsonb_build_object(
     'id', t.id, 'tb', t.tb, 'ru', t.ru, 'definition', t.definition, 'examples', t.examples, 'comment', t.comment,
     'status', t.status, 'archive_reason', t.archive_reason, 'version', t.version,
+    'ru_checked', case when t.ru_checked_at is not null then jsonb_build_object('at', t.ru_checked_at, 'by', display_name(u, t.ru_checked_by)) end,
     'created_at', t.created_at, 'created_by', display_name(u, t.created_by), 'updated_at', t.updated_at, 'updated_by', display_name(u, t.updated_by),
     'projects', coalesce((select jsonb_agg(jsonb_build_object('id', pr.id, 'name', pr.name) order by pr.name) from term_projects tp join projects pr on pr.id = tp.project_id where tp.term_id = t.id), '[]'),
     'can', jsonb_build_object(
       'edit_ru', can_edit_ru(u) and t.status = 'active',
+      'rename_ru', can_rename_ru(u) and t.status = 'active',
+      'check_ru', is_ru_validator(u) and t.status = 'active',
       'merge', is_en_validator(u) and t.status = 'active',
       'propose_obsolete', u.role in ('manager','validator') and t.status = 'active',
       'archive', is_owner(u) and t.status = 'active',
@@ -638,7 +654,7 @@ declare
   v_reason text := btrim(coalesce(p_input->>'reason', ''));
   v_ru text; v_one text; v_term int; v_target int; t terms; v_matches jsonb; v_warn text[]; v_code text; v_req int;
   v_projects int[]; v_fields jsonb := coalesce(p_input->'lang_fields', '{}'); v_old translations; v_new translations; v_status text;
-  v_direct boolean; v_targets text[];
+  v_direct boolean; v_targets text[]; v_res jsonb;
 begin
   if u.role = 'reader' then perform app_error('Читатель не может предлагать термины.'); end if;
   if v_lang is not null then
@@ -688,6 +704,16 @@ begin
       insert into request_translations(request_id, lang, text, author_id) values (v_req, v_lang, v_tr, u.id);
     end if;
     perform log_event(u, 'Подана заявка', null, v_code, v_lang, null, nullif(v_tr, ''), 'Новый термин «' || v_ru || '»');
+    -- Валидатор добавляет термин с переводом на свой язык и просит согласовать сразу — утверждаем заявку тут же.
+    -- Если есть возможные дубли, заявка остаётся: их нужно посмотреть в «Заявках и просьбах».
+    if coalesce((p_input->>'approve_now')::boolean, false) and v_lang is not null and v_tr <> '' and is_validator_of(u, v_lang) then
+      v_res := approve_request(v_req, (select version from requests where id = v_req), false);
+      if v_res->>'status' = 'approved' then
+        return jsonb_build_object('status', 'added', 'code', v_code, 'tb', v_res->>'tb',
+          'message', 'Термин ' || (v_res->>'tb') || ' «' || v_ru || '» добавлен, перевод на ' || lang_name(v_lang) || ' согласован.');
+      end if;
+      return jsonb_build_object('status', 'submitted', 'code', v_code, 'type', req_type_label('new'), 'warnings', v_res->'warnings', 'approve_blocked', true);
+    end if;
     return jsonb_build_object('status', 'submitted', 'code', v_code, 'type', req_type_label('new'), 'warnings', to_jsonb(v_warn));
   end if;
 
@@ -1271,7 +1297,7 @@ create or replace function edit_ru(p_term int, p_version int, p_fields jsonb) re
 language plpgsql security definer set search_path = public as $$
 declare u profiles := app_profile(); t terms; n int := 0; k text; lbl text; v_new text; v_old text; v_before int[]; v_want int[];
 begin
-  if not can_edit_ru(u) then perform app_error('Русскую часть меняют менеджер, валидатор английского и владелец.'); end if;
+  if not can_edit_ru(u) then perform app_error('Русскую часть меняют менеджер, валидатор английского, валидатор русского и владелец.'); end if;
   select * into t from terms where id = p_term for update;
   if not found then perform app_error('Термин не найден.'); end if;
   if t.version <> p_version then perform conflict_error(); end if;
@@ -1298,7 +1324,49 @@ begin
       n := n + 1;
     end if;
   end if;
-  if n > 0 then perform bump_term(t.id, u.id); end if;
+  if n > 0 then
+    perform bump_term(t.id, u.id);
+    -- русскую часть поменял не валидатор русского — отметку «Русский проверен» снимаем
+    if not is_ru_validator(u) then update terms set ru_checked_at = null, ru_checked_by = null where id = t.id; end if;
+  end if;
+  return n;
+end $$;
+
+-- Поменять сам русский термин: ё, заглавные буквы, опечатка. Смысл термина при этом не меняется.
+create or replace function rename_ru(p_term int, p_version int, p_ru text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u profiles := app_profile(); t terms; v_ru text := regexp_replace(btrim(coalesce(p_ru, '')), '\s+', ' ', 'g'); d terms;
+begin
+  if not can_rename_ru(u) then perform app_error('Русский термин меняют валидаторы, валидаторы русского, менеджеры и владелец.'); end if;
+  select * into t from terms where id = p_term for update;
+  if not found then perform app_error('Термин не найден.'); end if;
+  if t.status <> 'active' then perform app_error('Термин в архиве — его нельзя переименовать.'); end if;
+  if t.version <> p_version then perform conflict_error(); end if;
+  if v_ru = '' then perform app_error('Впишите русский термин.'); end if;
+  if v_ru = t.ru then return jsonb_build_object('changed', false, 'ru', t.ru); end if;
+  select * into d from terms where id <> t.id and status = 'active' and ru = v_ru limit 1;
+  if found then perform app_error('Термин «' || v_ru || '» уже есть: ' || d.tb || '. Если это тот же смысл — объедините термины.'); end if;
+  update terms set ru = v_ru where id = t.id;
+  if not is_ru_validator(u) then update terms set ru_checked_at = null, ru_checked_by = null where id = t.id; end if;
+  perform bump_term(t.id, u.id);
+  perform log_event(u, 'Изменён русский термин', t.tb, null, null, t.ru, v_ru);
+  return jsonb_build_object('changed', true, 'ru', v_ru);
+end $$;
+
+-- «Русский проверен»: ставит и снимает валидатор русского, сразу для одного или многих терминов
+create or replace function set_ru_checked(p_terms int[], p_on boolean) returns int
+language plpgsql security definer set search_path = public as $$
+declare u profiles := app_profile(); t record; n int := 0;
+begin
+  if not is_ru_validator(u) then perform app_error('Отметку «Русский проверен» ставит валидатор русского.'); end if;
+  if coalesce(array_length(p_terms, 1), 0) = 0 then perform app_error('Отметьте термины.'); end if;
+  if array_length(p_terms, 1) > 500 then perform app_error('За один раз — не больше 500 терминов.'); end if;
+  for t in select x.id, x.tb, x.ru_checked_at from terms x where x.id = any(p_terms) and x.status = 'active' order by x.tb for update loop
+    if p_on = (t.ru_checked_at is not null) then continue; end if;
+    update terms set ru_checked_at = case when p_on then now() end, ru_checked_by = case when p_on then u.id end where id = t.id;
+    perform log_event(u, case when p_on then 'Русский проверен' else 'Снята отметка «Русский проверен»' end, t.tb);
+    n := n + 1;
+  end loop;
   return n;
 end $$;
 
@@ -1307,7 +1375,7 @@ create or replace function set_term_project(p_terms int[], p_project int, p_add 
 language plpgsql security definer set search_path = public as $$
 declare u profiles := app_profile(); pr projects; t record; n int := 0;
 begin
-  if not can_edit_ru(u) then perform app_error('Проекты терминов меняют менеджер, валидатор английского и владелец.'); end if;
+  if not can_edit_ru(u) then perform app_error('Проекты терминов меняют менеджер, валидатор английского, валидатор русского и владелец.'); end if;
   select * into pr from projects where id = p_project;
   if not found then perform app_error('Проект не найден.'); end if;
   if p_add and pr.closed then perform app_error('Проект «' || pr.name || '» закрыт — в него нельзя добавлять термины.'); end if;
@@ -1668,7 +1736,8 @@ begin
   return coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'email', p.email, 'name', p.name, 'role', p.role, 'role_label', role_label(p.role),
       'lang', p.lang, 'langs', coalesce((select jsonb_agg(jsonb_build_object('code', pl.lang, 'role', pl.role) order by (pl.role = 'validator') desc, pl.lang)
                                          from profile_langs pl where pl.profile_id = p.id), '[]'),
-      'contractor_no', p.contractor_no, 'avatar', p.avatar, 'active', p.active, 'last_seen', p.last_seen, 'joined', p.user_id is not null)
+      'contractor_no', p.contractor_no, 'avatar', p.avatar, 'active', p.active, 'last_seen', p.last_seen, 'joined', p.user_id is not null,
+      'ru_validator', p.ru_validator)
       order by p.active desc, p.role, p.name) from profiles p), '[]');
 end $$;
 
@@ -1750,6 +1819,19 @@ begin
   end if;
   perform log_event(u, 'Изменён пользователь', null, null, null, v_before,
     coalesce(nullif(btrim(p_name), ''), o.name) || ', ' || case when v_desc <> '' then v_desc else role_label(p_role) end, o.email);
+end $$;
+
+-- Валидатор русского — отдельная галочка, совмещается с любой ролью; их может быть несколько
+create or replace function admin_set_ru_validator(p_user int, p_on boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare u profiles := app_profile(); o profiles;
+begin
+  perform require_owner(u);
+  select * into o from profiles where id = p_user;
+  if not found then perform app_error('Пользователь не найден.'); end if;
+  if o.ru_validator = p_on then return; end if;
+  update profiles set ru_validator = p_on where id = o.id;
+  perform log_event(u, case when p_on then 'Назначен валидатор русского' else 'Снята роль валидатора русского' end, null, null, null, null, null, o.name);
 end $$;
 
 create or replace function admin_set_active(p_user int, p_active boolean) returns void
@@ -2095,6 +2177,7 @@ begin
     'work_page(text, text, text, integer, text, integer, integer, boolean)', 'archive_lists(text)', 'log_page(jsonb, integer, integer)',
     'export_data(text[], integer)', 'export_contractor(text[], integer)', 'export_view(integer)', 'export_count(integer, text[])', 'log_export(text[], integer, text, integer)', 'export_history()',
     'admin_users()', 'admin_create_user(text, text, text, text, jsonb)', 'admin_update_user(integer, text, text, text, jsonb)', 'admin_set_active(integer, boolean)',
+    'admin_set_ru_validator(integer, boolean)', 'rename_ru(integer, integer, text)', 'set_ru_checked(integer[], boolean)',
     'admin_languages()', 'admin_add_language(text, text, text, text)', 'admin_update_language(text, text, text, text, boolean)',
     'admin_add_project(text)', 'admin_update_project(integer, text, boolean)', 'admin_delete_project(integer)',
     'withdraw_request(integer)', 'set_lang_optional(integer, text, boolean)', 'import_translations(jsonb, boolean, integer[])',

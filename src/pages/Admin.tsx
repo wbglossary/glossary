@@ -7,7 +7,7 @@ import { HelpLink } from '../ui/HelpLink';
 import { Icon } from '../ui/Icon';
 
 type LangRole = { code: string; role: 'translator' | 'validator' };
-interface AUser { id: number; email: string; name: string; role: Role; role_label: string; lang: string | null; langs: LangRole[]; contractor_no: number | null; avatar: string; active: boolean; last_seen: string | null; joined: boolean }
+interface AUser { id: number; email: string; name: string; role: Role; role_label: string; lang: string | null; langs: LangRole[]; contractor_no: number | null; avatar: string; active: boolean; last_seen: string | null; joined: boolean; ru_validator: boolean }
 interface ALang { code: string; name: string; smartcat: string; kind: 'full' | 'short'; active: boolean; validator: string | null; unchecked: number }
 
 // «Переводчик / валидатор» — одна роль в форме; на каждом языке своя роль (например, валидатор UZ и переводчик KY)
@@ -71,7 +71,7 @@ type Act = (fn: () => Promise<unknown>, ok: string, after?: () => void) => Promi
 
 function Users({ me, act }: { me: PageProps['me']; act: Act }) {
   const { data, reload } = useAsync(() => rpc<AUser[]>('admin_users'), []);
-  const emptyForm = { email: '', name: '', role: 'translator' as Role, langs: [{ code: '', role: 'translator' }] as LangRole[] };
+  const emptyForm = { email: '', name: '', role: 'translator' as Role, langs: [{ code: '', role: 'translator' }] as LangRole[], ru: false };
   const [form, setForm] = useState(emptyForm);
   const [edit, setEdit] = useState<(AUser & { formLangs: LangRole[] }) | null>(null);
   const langs = me.languages.filter((l) => l.active);
@@ -80,7 +80,7 @@ function Users({ me, act }: { me: PageProps['me']; act: Act }) {
   const [roleF, setRoleF] = useState('');
   const ql = q.trim().toLowerCase();
   const users = (data ?? []).filter((u) => (!ql || u.name.toLowerCase().includes(ql) || u.email.toLowerCase().includes(ql) || u.langs.some((l) => l.code.toLowerCase() === ql))
-    && (!roleF || (roleF === 'off' ? !u.active : u.role === roleF)));
+    && (!roleF || (roleF === 'off' ? !u.active : roleF === 'ru' ? u.ru_validator : u.role === roleF)));
   return (
     <>
       <div className="toolbar">
@@ -89,7 +89,7 @@ function Users({ me, act }: { me: PageProps['me']; act: Act }) {
           <option value="">Все роли</option>
           <option value="owner">Владельцы</option><option value="manager">Менеджеры</option>
           <option value="validator">Валидаторы</option><option value="translator">Переводчики</option>
-          <option value="contractor">Подрядчики</option><option value="reader">Читатели</option>
+          <option value="contractor">Подрядчики</option><option value="reader">Читатели</option><option value="ru">Валидаторы русского</option>
           <option value="off">Отключённые</option>
         </select>
         <span className="muted small">{data ? `Показано ${users.length} из ${data.length}` : ''}</span>
@@ -115,7 +115,11 @@ function Users({ me, act }: { me: PageProps['me']; act: Act }) {
           </label>
         </div>
         {needsLang(form.role) ? <LangRolesEditor value={form.langs} onChange={(v) => setForm({ ...form, langs: v })} langs={langs} /> : null}
-        <Button kind="primary" onClick={() => act(() => rpc('admin_create_user', { p_email: form.email, p_name: form.name, ...payload(form.role, form.langs) }),
+        <RuCheck checked={form.ru} onChange={(v) => setForm({ ...form, ru: v })} />
+        <Button kind="primary" onClick={() => act(async () => {
+            const id = await rpc<number>('admin_create_user', { p_email: form.email, p_name: form.name, ...payload(form.role, form.langs) });
+            if (form.ru) await rpc('admin_set_ru_validator', { p_user: id, p_on: true });
+          },
           'Человек добавлен. Пока приложение Google в тестовом режиме, добавьте эту почту и в «Test users» Google.', () => { setForm(emptyForm); reload(); })}>Добавить</Button>
         <p className="muted small">Подрядчик получает постоянный номер («Подрядчик 3») и видит остальных только по роли и языку.</p>
       </div>
@@ -129,7 +133,8 @@ function Users({ me, act }: { me: PageProps['me']; act: Act }) {
               <td><b>{u.name}</b>{u.contractor_no ? <span className="muted"> · Подрядчик {u.contractor_no}</span> : null}{u.active ? null : <span className="badge st-unused">отключён</span>}</td>
               <td>{u.email}</td><td>{u.langs.length
                 ? <span className="role-list">{u.langs.map((l) => <span key={l.code} className={`role-badge r-${l.role}`}>{l.role === 'validator' ? 'Валидатор' : 'Переводчик'} {l.code}</span>)}</span>
-                : <span className={`role-badge r-${u.role}`}>{u.role_label}</span>}</td>
+                : <span className={`role-badge r-${u.role}`}>{u.role_label}</span>}
+                {u.ru_validator ? <span className="role-badge r-ru">Валидатор RU</span> : null}</td>
               <td className="small">{u.last_seen ? fmtDate(u.last_seen) : u.joined ? 'да' : 'ещё не входил'}</td>
               <td className="nowrap">
                 <Button small onClick={() => setEdit({ ...u, role: formRole(u.role), formLangs: u.langs.length ? u.langs : [{ code: '', role: 'translator' }] })}>Изменить</Button>
@@ -150,8 +155,12 @@ function Users({ me, act }: { me: PageProps['me']; act: Act }) {
               <select value={edit.role} onChange={(e) => setEdit({ ...edit, role: e.target.value as Role })}>{ROLES.map((r) => <option key={r.v} value={r.v}>{r.l}</option>)}</select>
             </label>
             {needsLang(edit.role) ? <LangRolesEditor value={edit.formLangs} onChange={(v) => setEdit({ ...edit, formLangs: v })} langs={langs} /> : null}
+            <RuCheck checked={edit.ru_validator} onChange={(v) => setEdit({ ...edit, ru_validator: v })} />
             <div className="actions">
-              <Button kind="primary" onClick={() => act(() => rpc('admin_update_user', { p_user: edit.id, p_name: edit.name, ...payload(edit.role, edit.formLangs) }),
+              <Button kind="primary" onClick={() => act(async () => {
+                  await rpc('admin_update_user', { p_user: edit.id, p_name: edit.name, ...payload(edit.role, edit.formLangs) });
+                  await rpc('admin_set_ru_validator', { p_user: edit.id, p_on: edit.ru_validator });
+                },
                 'Сохранено.', () => { setEdit(null); reload(); })}>Сохранить</Button>
               <Button onClick={() => setEdit(null)}>Отмена</Button>
             </div>
@@ -235,5 +244,16 @@ function Projects({ me, act }: { me: PageProps['me']; act: Act }) {
         <Button kind="primary" onClick={() => act(() => rpc('admin_add_project', { p_name: name }), 'Проект добавлен.', () => setName(''))}>Добавить проект</Button>
       </div>
     </>
+  );
+}
+
+/** Валидатор русского — дополнительная роль: совмещается с любой другой, таких людей может быть несколько */
+function RuCheck({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="check-line">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span><b>Ещё и валидатор русского</b> — проверяет русские термины по желанию: правит термин, определение и примеры
+        и ставит отметку «Русский проверен». Совмещается с любой ролью.</span>
+    </label>
   );
 }

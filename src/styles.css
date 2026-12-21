@@ -802,3 +802,18 @@ tr.clickable { cursor: pointer; }
 .greet a { color: var(--accent); }
 .perm-note { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
 .bulkbar .why { max-width: 140px; }
+
+/* ---------- Русский проверен, переименование ---------- */
+.badge.ru-ok { display: inline-flex; align-items: center; gap: 4px; background: var(--approved-cell); color: var(--green); }
+.ru-tick { color: var(--green); font-weight: 700; font-size: 13px; margin-left: 4px; }
+.rename-diff { font-size: 16px; line-height: 1.8; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rename-diff .was { background: var(--need-cell); color: var(--need-fg); padding: 2px 8px; border-radius: 6px; }
+.rename-diff .now { background: var(--approved-cell); color: var(--green); padding: 2px 8px; border-radius: 6px; }
+.rules { border: 1px solid var(--line); border-radius: 12px; background: var(--soft); padding: 10px 14px; margin: 6px 0 4px; font-size: 14px; }
+.rules summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+.rules ul { margin: 8px 0 2px; padding-left: 20px; line-height: 1.55; }
+.rules li { margin: 3px 0; }
+.rules .ex { color: var(--muted); }
+.check-line { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 12px; background: var(--approved-cell); margin: 4px 0 10px; line-height: 1.45; cursor: pointer; }
+.check-line input { margin-top: 3px; }
+.role-badge.r-ru { background: var(--approved-cell); color: var(--green); margin-left: 4px; }

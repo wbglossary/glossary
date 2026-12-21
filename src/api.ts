@@ -40,7 +40,7 @@ export interface Project { id: number; name: string; closed: boolean }
 export interface Me {
   id: number; email: string; name: string; role: Role; lang: string | null; avatar: string; contractor_no: number | null;
   langs: { code: string; role: 'translator' | 'validator' }[];   // языки человека и роль на каждом
-  prefs: { langs?: string[]; cols?: string[]; work_cols?: string[]; hide_unused?: boolean; hide_dash?: boolean }; is_en_validator: boolean; languages: Language[]; projects: Project[];
+  prefs: { langs?: string[]; cols?: string[]; work_cols?: string[]; hide_unused?: boolean; hide_dash?: boolean }; is_en_validator: boolean; ru_validator?: boolean; languages: Language[]; projects: Project[];
 }
 
 export const can = {
@@ -49,7 +49,7 @@ export const can = {
   validatorOf: (m: Me, lang: string) => m.langs.some((l) => l.code === lang && l.role === 'validator'),
   worksLang: (m: Me, lang: string) => m.langs.some((l) => l.code === lang),
   enValidator: (m: Me) => m.is_en_validator,
-  editRu: (m: Me) => m.role === 'owner' || m.role === 'manager' || m.is_en_validator,
+  editRu: (m: Me) => m.role === 'owner' || m.role === 'manager' || m.is_en_validator || !!m.ru_validator,
   work: (m: Me) => m.langs.length > 0,
   export: (m: Me) => m.role === 'manager' || m.role === 'owner',
   admin: (m: Me) => m.role === 'owner',
@@ -69,7 +69,7 @@ export const STATUS_LABEL: Record<LangStatus, string> = {
 
 export interface Cell { t: string[]; s: LangStatus; f: boolean; c?: string }
 export interface GlossaryItem {
-  id: number; tb: string; ru: string; version: number; projects: string[];
+  id: number; tb: string; ru: string; version: number; projects: string[]; ru_checked?: boolean;
   definition?: string; examples?: string; comment?: string;
   cells: Record<string, Cell>; replaced: { lang: string; old: string; new: string; at: string }[];
   obsolete_request: { code: string; reason: string } | null;
@@ -89,9 +89,10 @@ export interface TermLang {
 export interface TermCard {
   id: number; tb: string; ru: string; definition: string; examples: string; comment: string;
   status: 'active' | 'archived'; archive_reason: string | null; version: number;
+  ru_checked: { at: string; by: string } | null;
   created_at: string; created_by: string; updated_at: string; updated_by: string;
   projects: { id: number; name: string }[];
-  can: { edit_ru: boolean; merge: boolean; propose_obsolete: boolean; archive: boolean; restore: boolean; delete: boolean; comment: boolean; hide_comment: boolean };
+  can: { edit_ru: boolean; rename_ru: boolean; check_ru: boolean; merge: boolean; propose_obsolete: boolean; archive: boolean; restore: boolean; delete: boolean; comment: boolean; hide_comment: boolean };
   langs: TermLang[];
   pending: { id: number; code: string; type: string; lang: string | null; translation: string; reason: string; author: Author }[];
   obsolete_request: { id: number; code: string; reason: string; author: Author; can_close: boolean; can_answer: boolean;

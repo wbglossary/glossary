@@ -6,6 +6,7 @@ import { HelpLink } from '../ui/HelpLink';
 import { TermDrawer } from '../ui/TermDrawer';
 import { DEFAULT_COLS, FIELD_COLS, SkeletonRows, TermsTable, type FieldCol, type SortKey } from '../ui/TermsTable';
 import { buildGlossaryXlsx, download } from '../exportFile';
+import { Icon } from '../ui/Icon';
 
 /** Быстрые фильтры по статусу выбранного языка */
 const MODES: [string, string][] = [['any', 'Все'], ['missing', 'Нет перевода'], ['has', 'Есть перевод'], ['need', 'Нужен перевод'], ['draft', 'Черновик'],
@@ -83,6 +84,14 @@ export function GlossaryPage({ me, route, reloadMe }: PageProps) {
       const r = await rpc<{ changed: number; archived: number }>('set_unused_many', { p_terms: sel, p_lang: unusedLang, p_unused: unused });
       setBulkMsg({ kind: 'ok', text: (unused ? `«Не актуально» для ${unusedLang}: ${r.changed}.` : `Возвращено в работу (${unusedLang}): ${r.changed}.`)
         + (r.changed < sel.length ? ' Остальные уже были в таком состоянии.' : '') + (r.archived ? ` Ушло в архив (не актуально ни для одного языка): ${r.archived}.` : '') });
+      setSel([]); reload();
+    } catch (e) { setBulkMsg({ kind: 'error', text: (e as Error).message }); } finally { setBulkBusy(false); }
+  };
+  const runRuChecked = async (on: boolean) => {
+    setBulkBusy(true); setBulkMsg(null);
+    try {
+      const n = await rpc<number>('set_ru_checked', { p_terms: sel, p_on: on });
+      setBulkMsg({ kind: 'ok', text: (on ? `Отмечено «Русский проверен»: ${n}.` : `Снята отметка «Русский проверен»: ${n}.`) + (n < sel.length ? ' Остальные уже были в таком состоянии.' : '') });
       setSel([]); reload();
     } catch (e) { setBulkMsg({ kind: 'error', text: (e as Error).message }); } finally { setBulkBusy(false); }
   };
@@ -194,6 +203,12 @@ export function GlossaryPage({ me, route, reloadMe }: PageProps) {
               </select>
               <Button disabled={bulkBusy || !unusedLang} why={!unusedLang ? 'Выберите язык' : undefined} onClick={() => runUnused(true)}>Не актуально для языка</Button>
               <Button kind="link" disabled={bulkBusy || !unusedLang} onClick={() => runUnused(false)}>Вернуть</Button>
+            </span>
+          ) : null}
+          {me.ru_validator ? (
+            <span className="row gap">
+              <Button disabled={bulkBusy} onClick={() => runRuChecked(true)}><Icon name="check" size={14} /> Русский проверен</Button>
+              <Button kind="link" disabled={bulkBusy} onClick={() => runRuChecked(false)}>Снять</Button>
             </span>
           ) : null}
           <Button kind="link" onClick={() => setSel([])}>Снять отметки</Button>

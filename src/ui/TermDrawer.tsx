@@ -21,7 +21,7 @@ export function TermDrawer({ me, id, tb, onClose, onChanged, list, onOpen }: {
   const [msg, setMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<null | { mode: ChangeMode; lang: TermLang; current?: { id: number; text: string } }>(null);
-  const [confirm, setConfirm] = useState<null | 'archive' | 'restore' | 'delete' | 'obsolete' | 'merge'>(null);
+  const [confirm, setConfirm] = useState<null | 'archive' | 'restore' | 'delete' | 'obsolete' | 'merge' | 'rename'>(null);
   const [editRu, setEditRu] = useState(false);
   const [editFields, setEditFields] = useState<string | null>(null);
   const [showEmpty, setShowEmpty] = useState(false);
@@ -66,7 +66,8 @@ export function TermDrawer({ me, id, tb, onClose, onChanged, list, onOpen }: {
   }, on ? 'Согласовано.' : 'Согласование снято — перевод снова черновик.');
 
   return (
-    <Drawer open={isOpen} onClose={onClose} title={c ? <><span className="tb">{c.tb}</span> {c.ru} <CopyButton text={c.ru} /></> : 'Термин'}
+    <Drawer open={isOpen} onClose={onClose} title={c ? <><span className="tb">{c.tb}</span> {c.ru} <CopyButton text={c.ru} />
+        {c.can.rename_ru ? <button className="copy" title="Изменить русский термин: ё, заглавная буква, опечатка" aria-label="Изменить русский термин" onClick={() => setConfirm('rename')}><Icon name="pen" size={14} /></button> : null}</> : 'Термин'}
       head={c ? <>
         <CopyAll c={c} />
         <CopyLink tb={c.tb} />
@@ -84,6 +85,7 @@ export function TermDrawer({ me, id, tb, onClose, onChanged, list, onOpen }: {
         <>
           <div className="row gap drawer-sticky">
             <span className={`badge ${c.status === 'active' ? 'st-approved' : 'st-unused'}`}>{c.status === 'active' ? 'Действует' : 'В архиве'}</span>
+            {c.ru_checked ? <span className="badge ru-ok" title={`Проверил(а) ${c.ru_checked.by}, ${fmtDate(c.ru_checked.at, false)}`}><Icon name="check" size={12} /> Русский проверен</span> : null}
             <div className="tabs">
               <button className={tab === 'term' ? 'on' : ''} onClick={() => setTab('term')}>Термин</button>
               <button className={tab === 'comments' ? 'on' : ''} onClick={() => setTab('comments')}>Комментарии{c.comments.length ? ` (${c.comments.length})` : ''}</button>
@@ -123,7 +125,12 @@ export function TermDrawer({ me, id, tb, onClose, onChanged, list, onOpen }: {
                   <dt>Комментарий</dt><dd>{c.comment || '—'}</dd>
                 </dl>
               )}
-              {c.can.edit_ru && !editRu ? <Button small onClick={() => setEditRu(true)}>Изменить русскую часть</Button> : null}
+              <div className="row gap">
+                {c.can.edit_ru && !editRu ? <Button small onClick={() => setEditRu(true)}>Изменить русскую часть</Button> : null}
+                {c.can.check_ru ? (c.ru_checked
+                  ? <Button small kind="link" disabled={busy} onClick={() => act(() => rpc('set_ru_checked', { p_terms: [c.id], p_on: false }), 'Отметка «Русский проверен» снята.')}>Снять «Русский проверен»</Button>
+                  : <Button small disabled={busy} onClick={() => act(() => rpc('set_ru_checked', { p_terms: [c.id], p_on: true }), 'Отмечено: русский проверен.')}><Icon name="check" size={14} /> Русский проверен</Button>) : null}
+              </div>
 
               <h4>Переводы</h4>
               {(() => {
@@ -228,6 +235,8 @@ export function TermDrawer({ me, id, tb, onClose, onChanged, list, onOpen }: {
             onOk={(reason) => act(() => rpc('propose_obsolete', { p_term: c.id, p_reason: reason }), 'Просьба отправлена валидаторам.')} /> : null}
           {confirm === 'merge' ? <MergeDialog c={c} onCancel={() => setConfirm(null)}
             onDone={(t) => { setConfirm(null); setMsg({ kind: 'ok', text: t }); onChanged?.(); onClose(); }} /> : null}
+          {confirm === 'rename' ? <RenameDialog c={c} onCancel={() => setConfirm(null)}
+            onDone={(ru) => { setConfirm(null); setMsg({ kind: 'ok', text: `Русский термин изменён: «${ru}».` }); reload(); onChanged?.(); }} /> : null}
           {confirm === 'archive' ? (
             <Confirm title={`Отправить ${c.tb} в архив?`} confirmLabel="В архив" busy={busy} onCancel={() => setConfirm(null)}
               onConfirm={() => act(() => rpc('archive_term', { p_term: c.id, p_version: c.version }), 'Термин в архиве.')}>
@@ -486,5 +495,46 @@ function CopyLink({ tb }: { tb: string }) {
       }}>
       <Icon name={done ? 'check' : 'link'} size={16} /><span className="small">{done ? 'Скопировано' : 'Ссылка'}</span>
     </button>
+  );
+}
+
+/** Поменять сам русский термин. Сначала ввод, потом отдельное подтверждение «было → станет». */
+function RenameDialog({ c, onCancel, onDone }: { c: TermCard; onCancel: () => void; onDone: (ru: string) => void }) {
+  const [v, setV] = useState(c.ru);
+  const [sure, setSure] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const next = v.trim().replace(/\s+/g, ' ');
+  const changed = next !== '' && next !== c.ru;
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { const r = await rpc<{ ru: string }>('rename_ru', { p_term: c.id, p_version: c.version, p_ru: next }); onDone(r.ru); }
+    catch (e) { setErr((e as Error).message); setSure(false); } finally { setBusy(false); }
+  };
+  return (
+    <div className="modal-back" onMouseDown={onCancel}>
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="rn-title" onMouseDown={(e) => e.stopPropagation()}>
+        <h3 id="rn-title">Изменить русский термин {c.tb}</h3>
+        <div className="two-steps"><Icon name="alert" size={18} />
+          <div><b>Вы меняете сам русский термин.</b> Это нужно для мелких исправлений: <b>е → ё</b>, заглавная или строчная буква, опечатка.
+            Если смысл другой — не меняйте, а предложите новый термин. Переводы, комментарии и история останутся.</div></div>
+        {!sure ? (
+          <>
+            <label className="field"><span>Русский термин</span>
+              <input value={v} autoFocus onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && changed) setSure(true); }} /></label>
+            <p className="muted small">С заглавной — только названия разделов, фич и кнопок. «Данные» и «данные» — разные термины.</p>
+          </>
+        ) : (
+          <p className="rename-diff">Было <b className="was">{c.ru}</b> <Icon name="right" size={14} /> станет <b className="now">{next}</b>. Вы уверены?</p>
+        )}
+        {err ? <Message kind="error">{err}</Message> : null}
+        <div className="modal-actions">
+          <Button onClick={sure ? () => setSure(false) : onCancel}>{sure ? 'Назад' : 'Отмена'}</Button>
+          {sure
+            ? <Button kind="primary" disabled={busy} onClick={save}>{busy ? 'Сохраняю…' : 'Да, поменять'}</Button>
+            : <Button kind="primary" disabled={!changed} why={!changed ? 'Сначала исправьте термин' : undefined} onClick={() => setSure(true)}>Дальше</Button>}
+        </div>
+      </div>
+    </div>
   );
 }

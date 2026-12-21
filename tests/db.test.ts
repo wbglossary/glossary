@@ -688,3 +688,61 @@ test('«Не актуально» у языка без валидатора — 
   await call('owner', 'set_unused', { p_term: id, p_lang: 'SW', p_unused: false });
   await fails(call('tka', 'set_unused', { p_term: id, p_lang: 'SW', p_unused: true }), /менеджер или владелец/);
 });
+
+test('русский термин меняют валидаторы языков, менеджер, владелец и валидатор русского; переводчик — нет', async () => {
+  await submit('vhy', { type: 'new', ru: 'елка', lang: 'HY', translation: 'տոնածառ', approve_now: true });
+  const t = (await gl('елка', 'owner')).items[0];
+  assert.ok(t, 'термин создан сразу');
+  await fails(call('tka', 'rename_ru', { p_term: t.id, p_version: t.version, p_ru: 'ёлка' }), /меняют валидаторы/);
+  await fails(call('c1', 'rename_ru', { p_term: t.id, p_version: t.version, p_ru: 'ёлка' }), /меняют валидаторы/);
+  const r = await call('vka', 'rename_ru', { p_term: t.id, p_version: t.version, p_ru: '  ёлка ' });
+  assert.equal(r.ru, 'ёлка');
+  const c = await card(t.tb);
+  assert.equal(c.ru, 'ёлка');
+  assert.ok(c.history.some((h: any) => h.action === 'Изменён русский термин' && h.before === 'елка' && h.after === 'ёлка'));
+  // точный дубль запрещён
+  await fails(call('owner', 'rename_ru', { p_term: t.id, p_version: c.version, p_ru: 'QR-код' }), /уже есть: TB-00001/);
+  const r2 = await call('man', 'rename_ru', { p_term: t.id, p_version: c.version, p_ru: 'Ёлка' });
+  assert.equal(r2.ru, 'Ёлка');
+});
+
+test('валидатор добавляет термин и сразу согласует свой язык', async () => {
+  const r = await submit('ven', { type: 'new', ru: 'Пункт выдачи заказов', lang: 'EN', translation: 'Pick-up point', approve_now: true });
+  assert.equal(r.status, 'added');
+  assert.match(r.message, /согласован/);
+  const c = await card(r.tb);
+  assert.equal(lang(c, 'EN').status, 'approved');
+  assert.equal(lang(c, 'KA').status, 'need');
+  // переводчик так не может — обычная заявка
+  const r2 = await submit('ten', { type: 'new', ru: 'Курьерская доставка', lang: 'EN', translation: 'Courier delivery', approve_now: true });
+  assert.equal(r2.status, 'submitted');
+  // есть возможный дубль — заявка остаётся на проверку
+  const r3 = await submit('ven', { type: 'new', ru: 'пункт выдачи заказа', lang: 'EN', translation: 'Pick-up point', approve_now: true });
+  assert.equal(r3.status, 'submitted');
+  assert.equal(r3.approve_blocked, true);
+});
+
+test('валидатор русского: назначает владелец, «Русский проверен» ставит он, правка не им — снимает отметку', async () => {
+  await fails(call('man', 'admin_set_ru_validator', { p_user: U.ten.id, p_on: true }), /владел/);
+  await call('owner', 'admin_set_ru_validator', { p_user: U.ten.id, p_on: true });
+  await call('owner', 'admin_set_ru_validator', { p_user: U.man.id, p_on: true });
+  assert.equal((await call('ten', 'me')).ru_validator, true);
+  assert.equal((await call('owner', 'admin_users')).find((x: any) => x.id === U.ten.id).ru_validator, true);
+  const t = (await gl('QR-код', 'owner')).items[0];
+  await fails(call('vka', 'set_ru_checked', { p_terms: [t.id], p_on: true }), /валидатор русского/);
+  assert.equal(await call('ten', 'set_ru_checked', { p_terms: [t.id], p_on: true }), 1);
+  let c = await card('TB-00001', 'ten');
+  assert.ok(c.ru_checked && c.ru_checked.by);
+  assert.equal(c.can.check_ru, true);
+  assert.equal(c.can.edit_ru, true, 'валидатор русского правит русскую часть');
+  assert.equal((await gl('QR-код', 'reader')).items[0].ru_checked, true);
+  // правит валидатор русского — отметка остаётся
+  await call('ten', 'edit_ru', { p_term: t.id, p_version: c.version, p_fields: { definition: 'Код для телефона' } });
+  c = await card('TB-00001');
+  assert.ok(c.ru_checked, 'осталась');
+  // правит другой — снимается
+  await call('owner', 'edit_ru', { p_term: t.id, p_version: c.version, p_fields: { definition: 'Код для камеры телефона' } });
+  assert.equal((await card('TB-00001')).ru_checked, null);
+  await call('owner', 'admin_set_ru_validator', { p_user: U.man.id, p_on: false });
+  await call('owner', 'admin_set_ru_validator', { p_user: U.ten.id, p_on: false });
+});

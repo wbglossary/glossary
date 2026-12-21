@@ -5,6 +5,7 @@ import { Button, Message, SearchBox } from '../ui/kit';
 import { HelpLink } from '../ui/HelpLink';
 import { TermDrawer } from '../ui/TermDrawer';
 import { Icon } from '../ui/Icon';
+import { TermRules } from '../ui/TermRules';
 
 type Kind = 'new' | 'translation';
 interface Form {
@@ -12,6 +13,7 @@ interface Form {
   projectIds: number[]; comment: string;
   lComment: string; forbidden: Forbidden[];
   targets: string[] | null;   // менеджер: на какие языки нужен перевод (null — ещё не трогал, значит все полные)
+  approveNow?: boolean;       // валидатор: сразу согласовать перевод на свой язык
 }
 const EMPTY: Form = { ru: '', lang: '', translation: '', definition: '', examples: '', projectIds: [], comment: '',
   lComment: '', forbidden: [], targets: null };
@@ -33,7 +35,8 @@ export function ProposePage({ me, route }: PageProps) {
   const [repeat, setRepeat] = useState<{ id: number; tb: string; ru: string; definition: string }[] | null>(null);
   const activeLangs = me.languages.filter((l) => l.active);
   const targets = form.targets ?? activeLangs.filter((l) => l.kind === 'full').map((l) => l.code);
-  const [result, setResult] = useState<{ text: string; code?: string; warnings: string[] } | null>(null);
+  const [result, setResult] = useState<{ text: string; code?: string; tb?: string; warnings: string[] } | null>(null);
+  const isValidatorOf = (l: string) => !!l && me.langs.some((x) => x.code === l && x.role === 'validator');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showLangFields, setShowLangFields] = useState(false);
@@ -61,15 +64,20 @@ export function ProposePage({ me, route }: PageProps) {
     setBusy(true);
     try {
       const lang_fields = form.lang ? { comment: form.lComment, forbidden: form.forbidden } : {};
-      const r = await rpc<{ status: string; code?: string; type?: string; message?: string; warnings?: string[]; matches?: typeof repeat }>('submit_request', {
+      const r = await rpc<{ status: string; code?: string; tb?: string; approve_blocked?: boolean; type?: string; message?: string; warnings?: string[]; matches?: typeof repeat }>('submit_request', {
         p_input: {
           type: kind, ru: form.ru, lang: form.lang || null, translation: form.translation, definition: form.definition, examples: form.examples,
           project_ids: form.projectIds, comment: form.comment, term_id: term?.id ?? null, lang_fields,
-          ...(kind === 'new' && !langs.length ? { target_langs: targets } : {}), ...extra
+          ...(kind === 'new' && !langs.length ? { target_langs: targets } : {}),
+          ...(kind === 'new' && form.approveNow && isValidatorOf(form.lang) && form.translation.trim() ? { approve_now: true } : {}), ...extra
         }
       });
       if (r.status === 'repeat') { setRepeat(r.matches ?? []); return; }
-      setResult({ text: r.status === 'added' ? r.message ?? 'Готово.' : `Заявка ${r.code} отправлена. Её рассмотрит валидатор.`, code: r.code, warnings: r.warnings ?? [] });
+      setResult({
+        text: r.status === 'added' ? r.message ?? 'Готово.'
+          : r.approve_blocked ? `Заявка ${r.code} создана, но сразу согласовать не получилось: похоже на термин, который уже есть. Посмотрите её в «Рабочей области» → «Заявки и просьбы».`
+          : `Заявка ${r.code} отправлена. Её рассмотрит валидатор.`,
+        code: r.status === 'added' ? undefined : r.code, tb: r.tb, warnings: r.warnings ?? [] });
       localStorage.removeItem(DRAFT_KEY);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
@@ -85,6 +93,7 @@ export function ProposePage({ me, route }: PageProps) {
         {result.warnings.length ? <Message kind="warn">Возможные дубли — валидатор их увидит:<ul>{result.warnings.map((w) => <li key={w}>{w}</li>)}</ul></Message> : null}
         <div className="actions">
           {result.code ? <Button kind="primary" onClick={() => go('my-requests')}>Открыть «Мои заявки»</Button> : null}
+          {result.tb ? <Button kind="primary" onClick={() => go('glossary', { term: result.tb })}>Открыть {result.tb}</Button> : null}
           <Button onClick={restart}>Предложить ещё</Button>
         </div>
       </div>
@@ -123,8 +132,10 @@ export function ProposePage({ me, route }: PageProps) {
       {kind === 'new' ? (
         <>
           <label className="field"><span>Русский термин <b className="req">обязательно</b></span>
-            <input value={form.ru} onChange={(e) => { set('ru', e.target.value); setRepeat(null); }} autoFocus placeholder="Например: Пункт выдачи" maxLength={200} />
+            <input value={form.ru} onChange={(e) => { set('ru', e.target.value); setRepeat(null); }} autoFocus placeholder="Например: пункт выдачи" maxLength={200} />
+            <span className="muted small">Существительное — в единственном числе, глагол — в инфинитиве. С заглавной — только названия разделов, фич и кнопок. Пишем ё.</span>
           </label>
+          <TermRules />
           {similar.length && !repeat ? (
             <Message kind="warn">Похожие термины уже есть — проверьте, не то же ли это. Заявку всё равно можно отправить.
               <ul>{similar.map((s) => <li key={s.id}><button type="button" className="linkish" onClick={() => setOpenTerm(s.id)} title="Открыть карточку термина"><span className="tb">{s.tb}</span> {s.ru}</button>{brief(s.definition)}{s.exact ? ' — точное совпадение' : ''}{s.status === 'archived' ? ' — в архиве' : ''}</li>)}</ul>
@@ -160,6 +171,12 @@ export function ProposePage({ me, route }: PageProps) {
               <label className="field"><span>Перевод{kind === 'new' ? ' (по желанию)' : ''}</span>
                 <input value={form.translation} onChange={(e) => set('translation', e.target.value)} placeholder="Как это будет на выбранном языке" />
               </label>
+              {kind === 'new' && isValidatorOf(form.lang) ? (
+                <label className="check-line">
+                  <input type="checkbox" checked={!!form.approveNow} onChange={(e) => set('approveNow', e.target.checked)} />
+                  <span><b>Сразу согласовать</b> — термин появится в глоссарии, перевод на {form.lang} будет «Согласовано». Без заявки и ожидания.</span>
+                </label>
+              ) : null}
               <Button small kind="link" onClick={() => setShowLangFields(!showLangFields)}>{showLangFields ? 'Скрыть' : 'Добавить'} комментарий лингвиста и «Как нельзя»</Button>
               {showLangFields ? (
                 <div className="card">

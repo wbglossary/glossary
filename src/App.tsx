@@ -127,6 +127,7 @@ export function App() {
   const roleText = me.langs.length > 1
     ? me.langs.map((l) => `${l.role === 'validator' ? 'Валидатор' : 'Переводчик'} ${l.code}`).join(' · ')
     : `${ROLE_LABELS[me.role]}${langName ? ` (${langName})` : ''}${me.role === 'contractor' ? ` ${me.contractor_no}` : ''}`;
+  const roleLine = roleText + (me.ru_validator ? ' · Валидатор RU' : '');
 
   const navGroups = (
     <>{groups.map((g, gi) => {
@@ -168,7 +169,7 @@ export function App() {
           <div className="profile">
             <button className="profile-btn" aria-haspopup="menu" aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}>
               <Avatar name={me.avatar} size={30} />
-              <span className="profile-text"><b>{me.name}</b><span className="muted small">{roleText}</span></span>
+              <span className="profile-text"><b>{me.name}</b><span className="muted small">{roleLine}</span></span>
               <Icon name="down" size={16} />
             </button>
             {profileOpen ? (
